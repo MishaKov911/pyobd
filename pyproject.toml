@@ -20,7 +20,7 @@ requires-python = ">=3.8"
 pyobd = "pyobd_app.app:main"
 
 [tool.setuptools.package-data]
-pyobd_app = ["ui/*.qml"]
+pyobd_app = ["ui/*.qml", "resources/*.json"]
 
 [build-system]
 requires = ["setuptools", "wheel"]
