@@ -3,6 +3,7 @@
 from collections import defaultdict, deque
 import csv
 import json
+from math import ceil, isfinite
 from pathlib import Path
 import re
 import threading
@@ -43,6 +44,7 @@ class AppModel(QObject):
     settingsSectionChanged = Signal()
     performanceChanged = Signal()
     smartScanChanged = Signal()
+    smartScanProgressChanged = Signal()
     serviceEvent = Signal(object)
 
     def __init__(self):
@@ -101,11 +103,13 @@ class AppModel(QObject):
         self._smart_scan_mode = first_scan.get("default_mode", "Drive")
         self._smart_scan_duration = 5 if self._smart_scan_mode == "Idle" else 15
         self._smart_scan_selected = {
-            item["pid"] for item in first_scan.get("pids", [])
+            item["pid"] for item in first_scan.get("pids", []) if item.get("role") != "Optional"
         }
         self._smart_scan_status = ""
         self._smart_scan_active = False
-        self._smart_scan_remaining = 0
+        self._smart_scan_deadline = None
+        self._smart_scan_result = {}
+        self._measurement_system = self._store.connection().get("measurement_system", "IMPERIAL")
         self._smart_scan_timer = QTimer(self)
         self._smart_scan_timer.setInterval(1000)
         self._smart_scan_timer.timeout.connect(self._advance_smart_scan)
@@ -304,7 +308,7 @@ class AppModel(QObject):
         )
         return self._profile_name(profile) if profile else ""
 
-    @Property("QVariantList", notify=smartScanChanged)
+    @Property("QVariantList", constant=True)
     def smartScanIssues(self):
         return [
             {"id": item["id"], "name": item["name"]}
@@ -317,7 +321,8 @@ class AppModel(QObject):
 
     @Property(str, notify=smartScanChanged)
     def smartScanDescription(self):
-        return self._smart_scan_template().get("description", "")
+        template = self._smart_scan_template()
+        return template.get("guide", template.get("description", ""))
 
     @Property(str, notify=smartScanChanged)
     def smartScanVehicleName(self):
@@ -336,7 +341,12 @@ class AppModel(QObject):
     def smartScanPIDRows(self):
         return self._smart_scan_rows()
 
-    @Property(str, notify=smartScanChanged)
+    @Property(int, notify=smartScanChanged)
+    def smartScanSelectedCount(self):
+        supported = {item["pid"] for item in self._supported_pids}
+        return len(self._smart_scan_selected & supported)
+
+    @Property(str, notify=smartScanProgressChanged)
     def smartScanStatus(self):
         if self._smart_scan_active:
             return "Recording · {} samples".format(self._recording.samples)
@@ -346,13 +356,21 @@ class AppModel(QObject):
     def smartScanActive(self):
         return self._smart_scan_active
 
+    @Property("QVariantMap", notify=smartScanChanged)
+    def smartScanResult(self):
+        return self._smart_scan_result
+
     @Property(str, notify=smartScanChanged)
+    def smartScanUnits(self):
+        return self._measurement_system.title()
+
+    @Property(str, notify=smartScanProgressChanged)
     def smartScanRemainingText(self):
         if not self._smart_scan_active:
             return ""
-        if self._smart_scan_duration == 0:
-            return "Continuous"
-        minutes, seconds = divmod(max(0, self._smart_scan_remaining), 60)
+        if self._smart_scan_deadline is None:
+            return "Until stopped"
+        minutes, seconds = divmod(max(0, ceil(self._smart_scan_deadline - time.monotonic())), 60)
         return "{}:{:02d} remaining".format(minutes, seconds)
 
     @Property(bool, notify=stateChanged)
@@ -524,6 +542,8 @@ class AppModel(QObject):
             "send_mode": config.send_mode,
             "measurement_system": config.measurement_system,
         })
+        self._measurement_system = config.measurement_system
+        self.smartScanChanged.emit()
         self._vehicle_service.start(config)
 
     @Slot()
@@ -629,6 +649,8 @@ class AppModel(QObject):
 
     @Slot(str)
     def start_recording(self, name):
+        if self._recording.active:
+            return
         if not self._live_selected:
             self._recording_status = "Select at least one PID"
             self.stateChanged.emit()
@@ -649,25 +671,39 @@ class AppModel(QObject):
 
     @Slot()
     def stop_recording(self):
+        self._finish_recording()
+
+    def _finish_recording(self, interrupted=False, write_error=None):
         was_smart_scan = self._smart_scan_active
         if was_smart_scan:
             self._smart_scan_timer.stop()
             self._smart_scan_active = False
-            self._smart_scan_remaining = 0
+            self._smart_scan_deadline = None
         try:
-            result = self._recording.stop()
+            result = self._recording.stop(interrupted=interrupted)
             if result:
                 self._recording_status = "Saved {} samples".format(result["samples"])
                 if was_smart_scan:
-                    self._smart_scan_status = self._recording_status
+                    self._smart_scan_result = result["smart_scan"]
+                    self._smart_scan_status = (
+                        "Recording interrupted. Partial scan saved." if interrupted
+                        else "Scan saved. You can review it anytime in Sessions."
+                    )
                 self._log.info(self._recording_status)
                 self.refresh_sessions()
-            self._update_poll_scope()
         except OSError as error:
             self._recording_status = str(error)
+            if was_smart_scan:
+                self._smart_scan_status = "Couldn’t save the scan: " + str(error)
             self._log.error(error)
+        if write_error is not None:
+            self._log.error(write_error)
+            if not was_smart_scan:
+                self._recording_status = "Recording interrupted: " + str(write_error)
+        self._update_poll_scope()
         self.stateChanged.emit()
         self.smartScanChanged.emit()
+        self.smartScanProgressChanged.emit()
 
     @Slot(str)
     def select_smart_scan_issue(self, issue_id):
@@ -678,10 +714,11 @@ class AppModel(QObject):
         self._smart_scan_mode = template.get("default_mode", "Drive")
         self._smart_scan_duration = 5 if self._smart_scan_mode == "Idle" else 15
         self._smart_scan_selected = {
-            item["pid"] for item in template.get("pids", [])
+            item["pid"] for item in template.get("pids", []) if item.get("role") != "Optional"
         }
         self._smart_scan_status = ""
         self.smartScanChanged.emit()
+        self.smartScanProgressChanged.emit()
 
     @Slot(str)
     def set_smart_scan_mode(self, mode):
@@ -714,15 +751,21 @@ class AppModel(QObject):
             return
         self._smart_scan_selected = {
             item["pid"] for item in self._smart_scan_template().get("pids", [])
+            if item.get("role") != "Optional"
         }
         self.smartScanChanged.emit()
 
     @Slot(str, str, str)
     def save_smart_scan_range(self, pid, minimum, maximum):
+        if self._smart_scan_active:
+            return
+        self._save_smart_scan_range(pid, minimum, maximum)
+        self.smartScanProgressChanged.emit()
+
+    def _save_smart_scan_range(self, pid, minimum, maximum):
         profile = self._active_profile()
         if profile is None:
             self._smart_scan_status = "Select or create a vehicle profile first"
-            self.smartScanChanged.emit()
             return
         minimum = minimum.strip()
         maximum = maximum.strip()
@@ -731,19 +774,27 @@ class AppModel(QObject):
             upper = float(maximum) if maximum else None
         except ValueError:
             self._smart_scan_status = "Range values must be numbers"
-            self.smartScanChanged.emit()
+            return
+        if any(value is not None and not isfinite(value) for value in (lower, upper)):
+            self._smart_scan_status = "Enter finite numbers for the range"
             return
         if lower is not None and upper is not None and lower > upper:
             self._smart_scan_status = "Minimum cannot exceed maximum"
-            self.smartScanChanged.emit()
             return
         ranges = profile.setdefault("smart_scan_ranges", {})
-        mode_ranges = ranges.setdefault(self._smart_scan_mode.casefold(), {})
-        if lower is None and upper is None:
-            mode_ranges.pop(pid, None)
-        else:
-            mode_ranges[pid] = {"minimum": lower, "maximum": upper}
-        self._store.save_profiles(self._profiles)
+        mode_ranges = ranges.setdefault(self._smart_scan_range_key(), {})
+        previous = mode_ranges.get(pid)
+        mode_ranges[pid] = {"minimum": lower, "maximum": upper}
+        try:
+            self._store.save_profiles(self._profiles)
+        except OSError as error:
+            if previous is None:
+                mode_ranges.pop(pid, None)
+            else:
+                mode_ranges[pid] = previous
+            self._smart_scan_status = "Couldn’t save the range: " + str(error)
+            self._log.error(error)
+            return
         self._smart_scan_status = "Vehicle range saved"
         self.profileChanged.emit()
         self.smartScanChanged.emit()
@@ -754,55 +805,62 @@ class AppModel(QObject):
             return
         if not self.connected:
             self._smart_scan_status = "Connect to a vehicle first"
-        elif self._active_profile() is None:
-            self._smart_scan_status = "Select or create a vehicle profile first"
         elif self._recording.active:
             self._smart_scan_status = "Stop the current recording first"
         else:
             supported = {item.get("pid") for item in self._supported_pids}
             selected = self._smart_scan_selected & supported
             if not selected:
-                self._smart_scan_status = "Select at least one supported PID"
-                self.smartScanChanged.emit()
+                self._smart_scan_status = "Waiting for vehicle sensors" if not supported else "Choose at least one available sensor in Advanced options"
+                self.smartScanProgressChanged.emit()
                 return
             template = self._smart_scan_template()
+            demo = self.connectionTransport == "Demo"
+            profile = None if demo else self._active_profile()
+            scan = {
+                "symptom": template["name"], "mode": self._smart_scan_mode,
+                "profile_id": profile.get("profile_id", "") if profile else "",
+                "demo": demo, "interrupted": False, "measurement_system": self._measurement_system,
+                "readings": {
+                    row["pid"]: {
+                        "pid": row["pid"], "name": row["name"],
+                        "minimum": self._numeric_value(row["minimum"]) if profile and row["rangeConfirmed"] else None,
+                        "maximum": self._numeric_value(row["maximum"]) if profile and row["rangeConfirmed"] else None,
+                        "low": None, "high": None, "unit": "", "samples": 0,
+                        "numeric_samples": 0, "outside": 0,
+                    }
+                    for row in self._smart_scan_rows() if row["pid"] in selected
+                },
+            }
             try:
                 self._recording.start(
                     "Smart Scan - " + template["name"],
                     selected,
-                    self._profile_name(self._active_profile()),
+                    "Demo" if demo else self._profile_name(profile) if profile else (
+                        self.vin if self.vin != "----" else "Unassigned"
+                    ),
+                    smart_scan=scan,
                 )
             except OSError as error:
                 self._smart_scan_status = str(error)
                 self._log.error(error)
             else:
                 self._smart_scan_active = True
-                self._smart_scan_remaining = self._smart_scan_duration * 60
-                if self._smart_scan_duration:
-                    self._smart_scan_timer.start()
+                self._smart_scan_result = {}
+                self._smart_scan_deadline = (
+                    time.monotonic() + self._smart_scan_duration * 60 if self._smart_scan_duration else None
+                )
+                self._smart_scan_timer.start()
                 self._smart_scan_status = "Smart Scan started"
                 self._update_poll_scope()
         self.smartScanChanged.emit()
+        self.smartScanProgressChanged.emit()
         self.stateChanged.emit()
 
     @Slot()
     def stop_smart_scan(self):
-        if not self._smart_scan_active:
-            return
-        self._smart_scan_timer.stop()
-        self._smart_scan_active = False
-        self._smart_scan_remaining = 0
-        try:
-            result = self._recording.stop()
-            if result:
-                self._smart_scan_status = "Saved {} samples".format(result["samples"])
-                self.refresh_sessions()
-        except OSError as error:
-            self._smart_scan_status = str(error)
-            self._log.error(error)
-        self._update_poll_scope()
-        self.smartScanChanged.emit()
-        self.stateChanged.emit()
+        if self._smart_scan_active:
+            self._finish_recording()
 
     @Slot()
     def refresh_sessions(self):
@@ -1626,8 +1684,11 @@ class AppModel(QObject):
                 self._active_profile_id = ""
                 self._vehicle_layout_enabled = False
                 self._overview_widgets = self._store.overview_widgets()
+                if self._connection.status.value in ("Disconnected", "Failed") or (
+                    self._smart_scan_active and self._connection.status.value == "Reconnecting"
+                ):
+                    self._finish_recording(interrupted=True)
                 if self._connection.status.value == "Disconnected":
-                    self.stop_recording()
                     self._live_selected.clear()
                 self.profileChanged.emit()
                 self.smartScanChanged.emit()
@@ -1652,15 +1713,7 @@ class AppModel(QObject):
                         self._recording.samples
                     )
             except OSError as error:
-                self._recording_status = str(error)
-                self._recording.stop()
-                if self._smart_scan_active:
-                    self._smart_scan_timer.stop()
-                    self._smart_scan_active = False
-                    self._smart_scan_remaining = 0
-                    self._smart_scan_status = self._recording_status
-                    self.smartScanChanged.emit()
-                self._update_poll_scope()
+                self._finish_recording(interrupted=True, write_error=error)
             for reading in event.payload:
                 numeric = self._numeric_value(reading.value)
                 if numeric is not None:
@@ -1671,8 +1724,6 @@ class AppModel(QObject):
                 self._refresh_dashboard_model()
             if self._page in ("Graphs", "Overview"):
                 self.graphChanged.emit()
-            if self._page == "Smart Scan":
-                self.smartScanChanged.emit()
             emit_state = self._page == "Overview" or (
                 self._page == "Live Data" and self._recording.active
             )
@@ -1754,14 +1805,16 @@ class AppModel(QObject):
         if not self._smart_scan_active:
             self._smart_scan_timer.stop()
             return
-        self._smart_scan_remaining -= 1
-        if self._smart_scan_remaining <= 0:
+        if self._smart_scan_deadline is not None and time.monotonic() >= self._smart_scan_deadline:
             self.stop_smart_scan()
             return
-        self.smartScanChanged.emit()
+        self.smartScanProgressChanged.emit()
 
     def _smart_scan_template(self):
         return self._smart_scan_catalog.template(self._smart_scan_issue)
+
+    def _smart_scan_range_key(self):
+        return "{}:{}".format(self._smart_scan_mode.lower(), self._measurement_system.lower())
 
     def _active_profile(self):
         return next(
@@ -1789,26 +1842,16 @@ class AppModel(QObject):
         supported = {item.get("pid") for item in self._supported_pids}
         connected = self.connected
         profile = self._active_profile() or {}
-        ranges = (
-            profile.get("smart_scan_ranges", {})
-            .get(self._smart_scan_mode.casefold(), {})
-        )
+        profile_ranges = profile.get("smart_scan_ranges", {})
+        ranges = profile_ranges.get(self._smart_scan_range_key(), {})
+        legacy_ranges = profile_ranges.get(self._smart_scan_mode.lower(), {})
         rows = []
         for item in template_pids:
             pid = item["pid"]
-            limits = ranges.get(pid, {})
+            legacy = pid not in ranges and pid in legacy_ranges
+            limits = legacy_ranges[pid] if legacy else ranges.get(pid, {})
             minimum = self._numeric_value(limits.get("minimum"))
             maximum = self._numeric_value(limits.get("maximum"))
-            reading = self._readings.get(pid, {})
-            numeric = self._numeric_value(reading.get("value"))
-            range_status = ""
-            if numeric is not None and (minimum is not None or maximum is not None):
-                if minimum is not None and numeric < minimum:
-                    range_status = "Below range"
-                elif maximum is not None and numeric > maximum:
-                    range_status = "Above range"
-                else:
-                    range_status = "In range"
             rows.append(dict(item, **{
                 "selected": pid in self._smart_scan_selected,
                 "supported": pid in supported,
@@ -1818,9 +1861,7 @@ class AppModel(QObject):
                 ),
                 "minimum": "" if minimum is None else str(minimum),
                 "maximum": "" if maximum is None else str(maximum),
-                "value": reading.get("value", "---"),
-                "unit": reading.get("unit", ""),
-                "rangeStatus": range_status,
+                "rangeConfirmed": not legacy,
             }))
         return rows
 
