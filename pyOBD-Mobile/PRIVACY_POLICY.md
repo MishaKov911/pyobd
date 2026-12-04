@@ -1,11 +1,24 @@
 # pyOBD Mobile Privacy Policy
 
-Last updated: November 18, 2026
+**Fare Brothers, LLC**  
+Last updated December 4, 2026
 
-pyOBD Mobile does not require an account and does not collect, transmit, sell, or share personal information, vehicle data, diagnostic information, usage analytics, or advertising identifiers with Fare Brothers or third parties.
+This policy applies to pyOBD Mobile for iPhone and iPad.
 
-The app stores connection settings, vehicle profiles, PID preferences, and recordings locally on the user's device. This information leaves the device only when the user chooses to export or share it.
+## Data collection
 
-pyOBD Mobile uses Bluetooth or the local Wi-Fi network only to communicate with the vehicle adapter selected by the user. The app does not use these connections for tracking or advertising.
+Fare Brothers, LLC does not collect data through pyOBD Mobile. The app requires no account and does not send your personal information, vehicle information, diagnostic readings, recordings, or usage data to us. We do not use in-app analytics, advertising, or tracking.
 
-Questions about this policy can be submitted through the [pyOBD support page](https://farebros.com/module.php?module=app_directory&page=support&slug=pyobd).
+## Vehicle connection and local storage
+
+pyOBD uses Bluetooth or your local Wi-Fi network to communicate with the OBD-II adapter you select. The app reads vehicle information, such as the VIN, sensor readings, and trouble codes, to display diagnostics on your device.
+
+Connection settings, vehicle profiles, sensor preferences, and recordings you create are stored on your device. If you export or share a recording, the destination you choose may retain a copy.
+
+## Deleting data and changing permissions
+
+You can delete saved recordings and vehicle profiles from the app. Removing the app also removes its local app data. Copies you exported or shared must be deleted separately. You can revoke Bluetooth or local network access in your device settings.
+
+## Contact
+
+If you contact us directly, we use the information you choose to provide to respond to your request. For privacy questions or to request deletion of information you sent us, use the [pyOBD support page](https://farebros.com/module.php?module=app_directory&page=support&slug=pyobd).
