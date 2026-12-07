@@ -39,6 +39,7 @@ Dialog {
             text: !root.hasSamples ? "No sensor readings were recorded."
                 : root.flaggedCount > 0 ? root.flaggedCount + (root.flaggedCount === 1 ? " sensor went" : " sensors went") + " outside saved ranges."
                 : root.hasComparisons ? "Compared readings stayed within their saved ranges."
+                : root.scan.profile_mismatch ? "No ranges were applied because the selected profile didn’t match the vehicle."
                 : "Readings are available below. No saved ranges were applied."
             Layout.fillWidth: true
             wrapMode: Text.Wrap

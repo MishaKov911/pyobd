@@ -346,6 +346,19 @@ class AppModel(QObject):
         profile = self._active_profile()
         return self._profile_name(profile) if profile else ""
 
+    @Property(bool, notify=smartScanChanged)
+    def smartScanProfileMismatch(self):
+        if not self.connected or self.connectionTransport == "Demo":
+            return False
+        profile = self._active_profile() or {}
+        profile_vin = str(profile.get("vin") or "").strip().upper()
+        vehicle_vin = self.vin.strip().upper()
+        return (
+            profile_vin not in ("", "----")
+            and vehicle_vin not in ("", "----")
+            and profile_vin != vehicle_vin
+        )
+
     @Property(str, notify=smartScanChanged)
     def smartScanMode(self):
         return self._smart_scan_mode
@@ -817,13 +830,16 @@ class AppModel(QObject):
         self.smartScanChanged.emit()
 
     @Slot()
-    def start_smart_scan(self):
+    @Slot(bool)
+    def start_smart_scan(self, without_profile=False):
         if self._smart_scan_active:
             return
         if not self.connected:
             self._smart_scan_status = "Connect to a vehicle first"
         elif self._recording.active:
             self._smart_scan_status = "Stop the current recording first"
+        elif self.smartScanProfileMismatch and not without_profile:
+            self._smart_scan_status = "Choose a matching profile or continue without ranges"
         else:
             supported = {item.get("pid") for item in self._supported_pids}
             selected = self._smart_scan_selected & supported
@@ -833,10 +849,12 @@ class AppModel(QObject):
                 return
             template = self._smart_scan_template()
             demo = self.connectionTransport == "Demo"
-            profile = None if demo else self._active_profile()
+            profile_mismatch = self.smartScanProfileMismatch
+            profile = None if demo or without_profile else self._active_profile()
             scan = {
                 "symptom": template["name"], "mode": self._smart_scan_mode,
                 "profile_id": profile.get("profile_id", "") if profile else "",
+                "profile_mismatch": profile_mismatch,
                 "demo": demo, "interrupted": False, "measurement_system": self._measurement_system,
                 "readings": {
                     row["pid"]: {
@@ -873,6 +891,31 @@ class AppModel(QObject):
         self.smartScanChanged.emit()
         self.smartScanProgressChanged.emit()
         self.stateChanged.emit()
+
+    @Slot()
+    def resolve_smart_scan_profile(self):
+        if not self.smartScanProfileMismatch or self._smart_scan_active:
+            return
+        vin = self.vin.strip().upper()
+        existing = next(
+            (profile for profile in self._profiles if str(profile.get("vin") or "").strip().upper() == vin),
+            None,
+        )
+        try:
+            if existing:
+                self._active_profile_id = existing["profile_id"]
+                self._vehicle_profile_status = "Matching profile selected"
+                self.profileChanged.emit()
+                self.smartScanChanged.emit()
+                self.stateChanged.emit()
+                self._smart_scan_status = "Matching profile selected. Start the scan when ready."
+            else:
+                self.create_vehicle_profile()
+                self._smart_scan_status = "Profile created for this vehicle. Start the scan when ready."
+        except OSError as error:
+            self._smart_scan_status = "Couldn’t save the vehicle profile: " + str(error)
+            self._log.error(error)
+        self.smartScanProgressChanged.emit()
 
     @Slot()
     def stop_smart_scan(self):
@@ -1673,7 +1716,7 @@ class AppModel(QObject):
     def create_vehicle_profile(self):
         profile = {
             "profile_id": uuid4().hex,
-            "vin": "" if self.vin == "----" else self.vin,
+            "vin": "" if self.vin == "----" else self.vin.strip().upper(),
             "nickname": "",
             "year": "",
             "make": "",
@@ -1682,9 +1725,9 @@ class AppModel(QObject):
             "default_dashboard": "",
             "smart_scan_ranges": {},
         }
+        self._store.save_profiles([*self._profiles, profile])
         self._profiles.append(profile)
         self._active_profile_id = profile["profile_id"]
-        self._store.save_profiles(self._profiles)
         self._vehicle_profile_status = "New profile"
         self.profileChanged.emit()
         self.smartScanChanged.emit()

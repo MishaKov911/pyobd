@@ -101,8 +101,9 @@ ColumnLayout {
                     highlighted: !appModel.smartScanActive
                     onClicked: {
                         if (appModel.smartScanActive) appModel.stop_smart_scan()
-                        else if (appModel.connected) appModel.start_smart_scan()
-                        else appModel.open_settings("Connection")
+                        else if (!appModel.connected) appModel.open_settings("Connection")
+                        else if (appModel.smartScanProfileMismatch) profileMismatch.open()
+                        else appModel.start_smart_scan()
                     }
                 }
             }
@@ -128,6 +129,31 @@ ColumnLayout {
 
     SmartScanResultsDialog { id: results; scan: appModel.smartScanResult }
 
+    Dialog {
+        id: profileMismatch
+        anchors.centerIn: Overlay.overlay
+        width: 520
+        title: "Vehicle profile doesn’t match"
+        modal: true
+        contentItem: Label {
+            text: "The connected vehicle’s VIN differs from the VIN in \"" + appModel.smartScanVehicleName
+                + "\". Set up a profile for this vehicle, or record now with the sensor ranges left blank."
+            wrapMode: Text.Wrap
+        }
+        footer: DialogButtonBox {
+            Button { text: "Cancel"; onClicked: profileMismatch.reject() }
+            Button {
+                text: "Continue without ranges"
+                onClicked: { profileMismatch.close(); appModel.start_smart_scan(true) }
+            }
+            Button {
+                text: "Set up vehicle profile"
+                highlighted: true
+                onClicked: { profileMismatch.close(); appModel.resolve_smart_scan_profile() }
+            }
+        }
+    }
+
     RowLayout {
         visible: root.advanced
         Layout.fillWidth: true
@@ -135,7 +161,8 @@ ColumnLayout {
         Layout.rightMargin: 18
         TextField { placeholderText: "Find a sensor or PID"; onTextChanged: root.sensorQuery = text.trim().toLowerCase() }
         Label {
-            text: appModel.smartScanVehicleName ? "Enter optional ranges in " + appModel.smartScanUnits.toLowerCase() + " units. Leave either limit blank if you only need one."
+            text: appModel.smartScanProfileMismatch ? "Select a matching profile to use or edit saved ranges."
+                : appModel.smartScanVehicleName ? "Enter optional ranges in " + appModel.smartScanUnits.toLowerCase() + " units. Leave either limit blank if you only need one."
                 : "Choose a vehicle profile to save sensor ranges for future scans."
             color: "#64748b"
             wrapMode: Text.Wrap
@@ -210,7 +237,7 @@ ColumnLayout {
                 Label { text: modelData.supportText; Layout.preferredWidth: 110; color: modelData.supported ? "#16834b" : "#64748b" }
                 RowLayout {
                     Layout.preferredWidth: 270
-                    enabled: appModel.smartScanVehicleName.length > 0 && !appModel.smartScanActive
+                    enabled: appModel.smartScanVehicleName.length > 0 && !appModel.smartScanActive && !appModel.smartScanProfileMismatch
                     TextField { id: minimumField; Layout.preferredWidth: 78; placeholderText: "Min"; text: modelData.minimum; enabled: !appModel.smartScanActive }
                     Label { text: "to"; color: "#64748b" }
                     TextField { id: maximumField; Layout.preferredWidth: 78; placeholderText: "Max"; text: modelData.maximum; enabled: !appModel.smartScanActive }
