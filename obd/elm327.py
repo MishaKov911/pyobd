@@ -32,6 +32,8 @@
 
 import re
 import serial
+if "obd" not in serial.protocol_handler_packages:
+    serial.protocol_handler_packages.append("obd")
 import time
 import logging
 from .protocols import *
