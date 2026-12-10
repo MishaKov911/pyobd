@@ -351,7 +351,7 @@ class ELM327:
     def set_baudrate(self, baud):
         if baud is None:
             # when connecting to pseudo terminal, don't bother with auto baud
-            if self.port_name().startswith("/dev/pts"):
+            if self.port_name().startswith(("/dev/pts", "socket://", "rfcomm://")):
                 logger.debug("Detected pseudo terminal, skipping baudrate setup")
                 print("Detected pseudo terminal, skipping baudrate setup")
                 self.__port.baudrate = 38400
